@@ -1,61 +1,83 @@
 import { DateTime } from 'luxon';
+
 import { EventConflictError } from '../errors';
-import { CreateEventDto, Event } from '../schemas/events';
+import { CreateEventDto, Event, EventResponse } from '../schemas/events';
 import { EventsRepository } from '../repositories/eventsRepository';
 import { env } from '../settings/env';
 
 export interface EventsService {
   getFreeSlots(date: string, timezone: string): Promise<string[]>;
   createEvent(dto: CreateEventDto): Promise<Event>;
-  getEvents(startDate: string, endDate: string): Promise<Event[]>;
+  getEvents(startDate: string, endDate: string): Promise<EventResponse[]>;
+}
+
+/**
+ * Checks if a proposed time slot overlaps with an existing event
+ * Two time intervals overlap if one starts before the other ends
+ */
+function slotsOverlap(
+  slotStart: DateTime,
+  slotEnd: DateTime,
+  event: { startUtcIso: string; endUtcIso: string },
+): boolean {
+  const eventStart = DateTime.fromISO(event.startUtcIso, { zone: 'utc' });
+  const eventEnd = DateTime.fromISO(event.endUtcIso, { zone: 'utc' });
+
+  // Two intervals overlap if: slotStart < eventEnd AND slotEnd > eventStart
+  // This covers all possible overlap scenarios:
+  // 1. Slot starts during event
+  // 2. Slot ends during event
+  // 3. Slot completely contains event
+  // 4. Event completely contains slot
+  return slotStart < eventEnd && slotEnd > eventStart;
 }
 
 export function createEventsService(repo: EventsRepository): EventsService {
   return {
     async getFreeSlots(date: string, timezone: string): Promise<string[]> {
-      const startDateTime = DateTime.fromISO(date, { zone: env.TIMEZONE_DEFAULT }).set({
+      const workingDayStart = DateTime.fromISO(date, { zone: env.TIMEZONE_DEFAULT }).set({
         hour: env.START_HOUR,
         minute: 0,
         second: 0,
         millisecond: 0,
       });
-      const endDateTime = DateTime.fromISO(date, { zone: env.TIMEZONE_DEFAULT }).set({
+      const workingDayEnd = DateTime.fromISO(date, { zone: env.TIMEZONE_DEFAULT }).set({
         hour: env.END_HOUR,
         minute: 0,
         second: 0,
         millisecond: 0,
       });
 
-      // Query events that overlap this window
-      const overlappingEvents = await repo.findOverlapping(
-        startDateTime.toISO()!,
-        endDateTime.toISO()!,
+      // Query events that overlap with our working day window
+      const existingEvents = await repo.findOverlapping(
+        workingDayStart.toISO()!,
+        workingDayEnd.toISO()!,
       );
 
-      // Filter free slots and format to requested zone
-      const freeSlots = [];
-      for (
-        let t = startDateTime;
-        t <= endDateTime;
-        t = t.plus({ minutes: env.SLOT_DURATION_MINUTES })
-      ) {
-        if (
-          overlappingEvents.some((e) => {
-            const eStart = DateTime.fromISO(e.startUtcIso, { zone: 'utc' });
-            const eEnd = DateTime.fromISO(e.endUtcIso, { zone: 'utc' });
-            // Overlap if t is between eStart and eEnd OR t+slot is betweeb eStart and eEnd
-            return (
-              (t >= eStart && t < eEnd) ||
-              (t.plus({ minutes: env.SLOT_DURATION_MINUTES }) > eStart &&
-                t.plus({ minutes: env.SLOT_DURATION_MINUTES }) < eEnd)
-            );
-          })
-        ) {
-          continue; // Skip if overlaps with an event
+      // Generate all potential time slots for the day
+      const freeSlots: string[] = [];
+      let currentSlotStart = workingDayStart;
+
+      while (currentSlotStart <= workingDayEnd) {
+        const currentSlotEnd = currentSlotStart.plus({ minutes: env.SLOT_DURATION_MINUTES });
+
+        // Check if this slot conflicts with any existing event
+        const hasConflict = existingEvents.some((event) =>
+          slotsOverlap(currentSlotStart, currentSlotEnd, event),
+        );
+
+        if (!hasConflict) {
+          // Convert to requested timezone and add to results
+          const formattedSlot = currentSlotStart
+            .setZone(timezone)
+            .toFormat("yyyy-MM-dd'T'HH:mm:ss");
+          freeSlots.push(formattedSlot);
         }
-        const freeSlot = t.setZone(timezone).toFormat("yyyy-MM-dd'T'HH:mm:ss");
-        freeSlots.push(freeSlot);
+
+        // Move to next potential slot
+        currentSlotStart = currentSlotStart.plus({ minutes: env.SLOT_DURATION_MINUTES });
       }
+
       return freeSlots;
     },
 
@@ -106,7 +128,7 @@ export function createEventsService(repo: EventsRepository): EventsService {
       return created;
     },
 
-    async getEvents(startDate: string, endDate: string): Promise<Event[]> {
+    async getEvents(startDate: string, endDate: string): Promise<EventResponse[]> {
       const startUtc = DateTime.fromISO(startDate, { zone: env.TIMEZONE_DEFAULT })
         .startOf('day')
         .toUTC()
@@ -115,7 +137,30 @@ export function createEventsService(repo: EventsRepository): EventsService {
         .endOf('day')
         .toUTC()
         .toISO();
-      return repo.findOverlapping(startUtc!, endUtc!);
+
+      const events = await repo.findOverlapping(startUtc!, endUtc!);
+
+      // Convert UTC dates to environment timezone for each event
+      const eventsWithLocalTimezone: EventResponse[] = events.map((event) => {
+        // Convert UTC ISO strings to environment timezone
+        const startInLocalTz = DateTime.fromISO(event.startUtcIso, { zone: 'utc' })
+          .setZone(env.TIMEZONE_DEFAULT)
+          .toISO();
+        const endInLocalTz = DateTime.fromISO(event.endUtcIso, { zone: 'utc' })
+          .setZone(env.TIMEZONE_DEFAULT)
+          .toISO();
+
+        return {
+          id: event.id,
+          durationMinutes: event.durationMinutes,
+          createdAt: event.createdAt,
+          // Return local timezone fields instead of UTC
+          startLocalIso: startInLocalTz!,
+          endLocalIso: endInLocalTz!,
+        };
+      });
+
+      return eventsWithLocalTimezone;
     },
   };
 }

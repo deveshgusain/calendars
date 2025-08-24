@@ -31,3 +31,12 @@ export type Event = {
   durationMinutes: number;
   createdAt: string;
 };
+
+// API response type with local timezone fields
+export type EventResponse = {
+  id: string;
+  startLocalIso: string; // converted to environment timezone from UTC
+  endLocalIso: string; // converted to environment timezone from UTC
+  durationMinutes: number;
+  createdAt: string;
+};
