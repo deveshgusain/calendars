@@ -9,6 +9,8 @@ export interface EventsRepository {
   findOverlapping(startUtc: string, endUtc: string): Promise<Event[]>;
   // Accept input without endUtcIso; repository computes and stores it
   create(event: Omit<Event, 'id' | 'createdAt'>): Promise<Event>;
+
+  findEventsCount(startUtc: string, endUtc: string): Promise<number>;
 }
 
 export function createEventsRepository(): EventsRepository {

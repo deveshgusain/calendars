@@ -25,6 +25,7 @@ const EnvSchemaBase = z.object({
   FIREBASE_PROJECT_ID: z.string().optional(),
   FIREBASE_CLIENT_EMAIL: z.string().optional(),
   FIREBASE_PRIVATE_KEY: z.string().optional(),
+  MAX_PATIENT_PER_SLOT: z.coerce.number().int().min(1).default(1),
 });
 
 const EnvSchema = EnvSchemaBase.superRefine((env, ctx) => {

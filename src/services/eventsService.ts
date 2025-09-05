@@ -4,6 +4,7 @@ import { EventConflictError } from '../errors';
 import { CreateEventDto, Event, EventResponse } from '../schemas/events';
 import { EventsRepository } from '../repositories/eventsRepository';
 import { env } from '../settings/env';
+import { createSlotBookingConditionService } from './slotBookingConditionService';
 
 export interface EventsService {
   getFreeSlots(date: string, timezone: string): Promise<string[]>;
@@ -32,7 +33,14 @@ function slotsOverlap(
   return slotStart < eventEnd && slotEnd > eventStart;
 }
 
+/*
+  12:00 - 12:30
+  12:00 - 12:40
+
+*/
 export function createEventsService(repo: EventsRepository): EventsService {
+  const slotBookingConditionService = createSlotBookingConditionService(repo);
+
   return {
     async getFreeSlots(date: string, timezone: string): Promise<string[]> {
       const workingDayStart = DateTime.fromISO(date, { zone: env.TIMEZONE_DEFAULT }).set({
@@ -48,6 +56,11 @@ export function createEventsService(repo: EventsRepository): EventsService {
         millisecond: 0,
       });
 
+      const isSlotBookable = await slotBookingConditionService.canBookSlot(date);
+      if (!isSlotBookable.ok) {
+        return [];
+      }
+
       // Query events that overlap with our working day window
       const existingEvents = await repo.findOverlapping(
         workingDayStart.toISO()!,
@@ -62,11 +75,11 @@ export function createEventsService(repo: EventsRepository): EventsService {
         const currentSlotEnd = currentSlotStart.plus({ minutes: env.SLOT_DURATION_MINUTES });
 
         // Check if this slot conflicts with any existing event
-        const hasConflict = existingEvents.some((event) =>
+        const hasConflict = existingEvents.filter((event) =>
           slotsOverlap(currentSlotStart, currentSlotEnd, event),
         );
 
-        if (!hasConflict) {
+        if (hasConflict.length < env.MAX_PATIENT_PER_SLOT) {
           // Convert to requested timezone and add to results
           const formattedSlot = currentSlotStart
             .setZone(timezone)
@@ -113,10 +126,15 @@ export function createEventsService(repo: EventsRepository): EventsService {
         throw new EventConflictError('End time is outside working hours');
       }
 
+      const isSlotBookable = await slotBookingConditionService.canBookSlot(startUtcIso);
+      if (!isSlotBookable.ok) {
+        throw new EventConflictError(isSlotBookable.message);
+      }
+
       // Check if event overlaps with an existing appointment
       const overlappingEvents = await repo.findOverlapping(startUtcIso, endUtcIso);
-      if (overlappingEvents.length > 0) {
-        throw new EventConflictError('Overlaps with an existing appointment');
+      if (overlappingEvents.length >= env.MAX_PATIENT_PER_SLOT) {
+        throw new EventConflictError('Reached max patient capacity for this slot');
       }
 
       const created = await repo.create({

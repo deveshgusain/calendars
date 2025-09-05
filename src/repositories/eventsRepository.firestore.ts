@@ -35,5 +35,18 @@ export function createEventsRepositoryFirestore(): EventsRepository {
         createdAt: now!,
       };
     },
+
+    async findEventsCount(startUtc, endUtc): Promise<number> {
+      const startIso = DateTime.fromISO(startUtc, { zone: 'utc' }).toISO()!;
+      const endIso = DateTime.fromISO(endUtc, { zone: 'utc' }).toISO()!;
+
+      const snap = await collection
+        .where('endUtcIso', '>', startIso)
+        .where('startUtcIso', '<', endIso)
+        .count()
+        .get();
+
+      return snap.data().count;
+    },
   };
 }
